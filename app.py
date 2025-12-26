@@ -1,5 +1,4 @@
 # app.py - Final version compatible with Gradio 6.0+
-# app.py - FINAL WORKING VERSION
 import gradio as gr
 from rag import run_rag_query
 

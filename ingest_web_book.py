@@ -4,7 +4,7 @@ from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 from dotenv import load_dotenv
 load_dotenv()
-
+from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.document_loaders import UnstructuredHTMLLoader
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -13,7 +13,7 @@ from qdrant_client import QdrantClient
 from langchain_ollama import OllamaEmbeddings
 from qdrant_client.http.models import Distance, VectorParams
 
-embeddings = OllamaEmbeddings(model="nomic-embed-text")
+embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
 
 client = QdrantClient(url=os.getenv("QDRANT_URL"), api_key=os.getenv("QDRANT_API_KEY"))
 collection_name = "physical_ai_book"
@@ -87,22 +87,39 @@ for url in doc_urls:
 text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
 chunks = text_splitter.split_documents(documents)
 
-# Ensure correct collection size (768 for nomic-embed-text)
+text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+chunks = text_splitter.split_documents(documents)
+
+print(f"Generated {len(chunks)} chunks. Preparing to upload to Qdrant...")
+
+# Delete old collection if exists
 if client.collection_exists(collection_name):
+    print(f"Deleting old collection {collection_name}...")
     client.delete_collection(collection_name)
-    print(f"Deleted old mismatched collection {collection_name}")
+    import time
+    time.sleep(5)  # Wait for deletion
 
-if not client.collection_exists(collection_name):
-    client.create_collection(
-        collection_name=collection_name,
-        vectors_config=VectorParams(size=768, distance=Distance.COSINE),
-    )
-
-vectorstore = QdrantVectorStore(
-    client=client,
+# Create new collection
+print(f"Creating new collection {collection_name} with 384 dimensions...")
+client.create_collection(
     collection_name=collection_name,
-    embedding=embeddings,
+    vectors_config=VectorParams(size=384, distance=Distance.COSINE),
 )
 
-vectorstore.add_documents(chunks)
-print("Full book (34 pages) successfully ingested into Qdrant with correct 768-dim embeddings!")
+# Upload in batches
+print("Uploading chunks to Qdrant in batches to avoid timeouts...")
+
+batch_size = 50
+for i in range(0, len(chunks), batch_size):
+    batch = chunks[i:i + batch_size]
+    vectorstore = QdrantVectorStore(
+        client=client,
+        collection_name=collection_name,
+        embedding=embeddings,
+    )
+    vectorstore.add_documents(batch)
+    print(f"Uploaded batch {i//batch_size + 1}/{(len(chunks)-1)//batch_size + 1} ({len(batch)} chunks)")
+
+# Final check
+count = client.count(collection_name=collection_name)
+print(f"✅ Success! {count.count} points ingested into Qdrant with 384-dim embeddings!")
